@@ -1,6 +1,6 @@
 """Optional speech-to-text for Telegram voice messages.
 
-Currently supports **ElevenLabs Scribe** (`scribe_v1`). It is enabled only when the user
+Supports **ElevenLabs Scribe** (default `scribe_v1`, configurable model). It is enabled only when the user
 provides their own API key (``elevenlabs_api_key`` in config or ``ELEVENLABS_API_KEY`` in
 the environment) — there is no shared/default key and no third-party Python dependency:
 the multipart upload is built by hand on top of ``urllib``.
@@ -21,6 +21,11 @@ log = logging.getLogger("agent2telegram.stt")
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 MODEL_ID = "scribe_v1"
 TRANSIENT_BACKOFFS = (1.0, 3.0)
+
+
+def valid_model_id(value: object) -> bool:
+    """Accept provider model identifiers, not arbitrary multipart field content."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", value) is not None
 
 
 class STTError(Exception):
@@ -99,7 +104,7 @@ def _multipart(fields: dict[str, str], filename: str, audio: bytes,
 
 
 def transcribe_elevenlabs(audio: bytes, *, api_key: str, filename: str = "voice.ogg",
-                          language: str | None = None,
+                          language: str | None = None, model_id: str = MODEL_ID,
                           opener=None, timeout: float = 120,
                           retry_backoffs: tuple[float, ...] = TRANSIENT_BACKOFFS,
                           sleeper=time.sleep) -> str:
@@ -111,7 +116,9 @@ def transcribe_elevenlabs(audio: bytes, *, api_key: str, filename: str = "voice.
     """
     if not api_key:
         raise STTError("no ElevenLabs API key configured")
-    pole = {"model_id": MODEL_ID}
+    if not valid_model_id(model_id):
+        raise STTError("invalid ElevenLabs STT model ID")
+    pole = {"model_id": model_id}
     if language:
         pole["language_code"] = language
     boundary, body = _multipart(pole, filename, audio)
@@ -175,6 +182,7 @@ def looks_like_api_key(key: str) -> bool:
 
 
 def transcribe(audio: bytes, *, api_key: str, filename: str = "voice.ogg",
-               language: str | None = None) -> str:
+               language: str | None = None, model_id: str = MODEL_ID) -> str:
     """Provider dispatcher (only ElevenLabs Scribe today)."""
-    return transcribe_elevenlabs(audio, api_key=api_key, filename=filename, language=language)
+    return transcribe_elevenlabs(audio, api_key=api_key, filename=filename,
+                                language=language, model_id=model_id)

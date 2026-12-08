@@ -13,6 +13,8 @@ import stat
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
+from .stt import MODEL_ID, valid_model_id
+
 CONFIG_ENV = "AGENT2TELEGRAM_CONFIG"
 DEFAULT_PATH = Path.home() / ".config" / "agent2telegram" / "config.json"
 
@@ -78,6 +80,7 @@ class Config:
     background_progress: bool = False
     background_edit_interval: float = 10.0   # min seconds between edits of the progress message
     background_stale_after: float = 300.0    # silent this long → progress is dropped/deleted
+    stt_model_id: str = MODEL_ID            # per-bot ElevenLabs batch transcription model
 
     def path_outbox(self) -> Path:
         """Default place to put files meant for Telegram."""
@@ -98,6 +101,8 @@ class Config:
         return base
 
     def validate(self) -> None:
+        if not valid_model_id(self.stt_model_id):
+            raise ConfigError("'stt_model_id' must be a non-empty model identifier (max 128 characters).")
         if (isinstance(self.enter_verify_timeout, bool)
                 or not isinstance(self.enter_verify_timeout, (int, float))
                 or not math.isfinite(self.enter_verify_timeout) or self.enter_verify_timeout <= 0):

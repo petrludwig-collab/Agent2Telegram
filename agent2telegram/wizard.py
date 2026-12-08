@@ -284,6 +284,9 @@ def run() -> int:
     )
     if _yes("\nEnable voice messages via ElevenLabs Scribe?"):
         cfg.elevenlabs_api_key = _ask_secret("ElevenLabs API key (hidden)")
+        if not shutil.which("ffmpeg"):
+            print("  Note: ffmpeg is not on PATH. Transcription works without it, "
+                  "but spoken replies require ffmpeg with libopus support.")
 
     path = save(cfg)
     print(f"\n✓ Saved config to {path} (permissions 0600).")

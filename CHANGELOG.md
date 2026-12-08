@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Configure the ElevenLabs STT model per bot while keeping the legacy default. Voice reply
+  fallback explains missing ffmpeg and actionable provider errors without echoing provider
+  payloads or credentials; document free-tier voice access and config restarts (#10).
+
 - Attach mode defaults to `group_interim: false`: group destinations receive the final
   answer and allowed attachments, with narration, tool/status bubbles, background progress,
   typing and queued-message acknowledgments suppressed. Private-chat progress is unchanged;

@@ -263,16 +263,41 @@ Notification routing logs contain the destination ID, without the message text.
 
 ## Voice messages (optional)
 
-Voice notes are transcribed with **ElevenLabs Scribe** (`scribe_v1`) and the transcript is
-sent to the agent. It's **off by default** and uses **your own** API key — there is no shared
-key and no extra Python dependency.
+Voice notes are transcribed with **ElevenLabs Scribe** and the transcript is sent to the
+agent. It's **off by default** and uses **your own** API key — no shared key or extra Python
+dependency.
 
 Enable it by setting your key (get one at <https://elevenlabs.io>):
 ```bash
 export ELEVENLABS_API_KEY="sk_..."     # or put "elevenlabs_api_key" in config.json
 ```
-Without a key, voice messages get a short "not enabled" notice. Images and files work with no
-extra setup.
+If restricting the key, enable Speech to Text for transcription and Text to Speech for
+spoken replies. Use /voice in attach mode to toggle spoken replies; ffmpeg with libopus
+support must be on PATH. Missing ffmpeg or failed synthesis leaves the answer available as text.
+
+Per-bot voice settings (add these fields to the existing config JSON):
+```json
+{
+  "stt_model_id": "scribe_v2",
+  "elevenlabs_language": "cs",
+  "tts_voice_id": "EXAVITQu4vr4xnSDxMaL",
+  "tts_model_id": "eleven_turbo_v2_5"
+}
+```
+Existing configurations keep `scribe_v1` by default; choose a supported batch model such as
+`scribe_v2` or `scribe_v3` (see [model documentation](https://elevenlabs.io/docs/overview/models)).
+The language is optional; omit it or leave it empty for auto-detection.
+
+**Free plan:** access to voices in the website is not the same as API access.
+[Voice Library voices are unavailable through the API on the free tier](https://elevenlabs.io/docs/eleven-creative/voices/voice-library).
+Issue [#10](https://github.com/petrludwig-collab/Agent2Telegram/issues/10) reports that
+Sarah (the example voice ID above) with Turbo v2.5 worked on one free account; availability
+and credits may change. Choose a voice currently available to your API key. An HTTP 402
+does not by itself mean that all spoken replies require a paid subscription.
+
+Restart the bridge after changing its config file; this does not require restarting the
+agent/tmux session. Without a key, voice messages get a short "not enabled" notice.
+Images and files work with no extra setup.
 
 ## Configuration
 

@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import adapters
@@ -47,6 +48,15 @@ from .session import SessionError, TmuxSession
 from .telegram import TelegramClient, TelegramError, is_network_error, split_message
 
 log = logging.getLogger("agent2telegram.attach")
+
+
+@dataclass(frozen=True)
+class _VoiceReplyFailure:
+    """Falsey delivery result carrying a safe, per-attempt fallback notice."""
+    notice: str
+
+    def __bool__(self) -> bool:
+        return False
 
 
 class InboundDeferred(Exception):
@@ -934,13 +944,14 @@ class AttachBridge:
                 and not (self.cfg.file_marker and self.cfg.file_marker.lower() in text.lower())):
             if len(text) > VOICE_MAX_CHARS:
                 text = f"{text}\n\n🗣️→📝 (too long to read aloud — sent as text)"
-            elif self._try_send_voice(text):
+            elif (voice_result := self._try_send_voice(text)):
                 if key:
                     self._mark_sent(key)
                 self._turn_text_sent = True
                 return
             else:
-                text = f"🗣️→📝 (voice unavailable — sent as text)\n{text}"
+                hint = f"; {voice_result.notice}" if isinstance(voice_result, _VoiceReplyFailure) else ""
+                text = f"🗣️→📝 (voice unavailable — sent as text{hint})\n{text}"
         # `[tg-file] <path>` lines are attachments, not content — pull them out, send the
         # text first, then upload. Without this the agent had to bypass the bridge with a
         # raw curl, which is exactly what we do not want (markdown broke, [tg] leaked).
@@ -1726,9 +1737,9 @@ class AttachBridge:
         except OSError as e:
             log.warning("could not persist voice-mode state: %s", e)
 
-    def _try_send_voice(self, text: str) -> bool:
+    def _try_send_voice(self, text: str) -> bool | _VoiceReplyFailure:
         """Render *text* to a Telegram voice note (ElevenLabs → mp3 → OGG/OPUS via ffmpeg →
-        sendVoice). Returns True on success; on ANY failure returns False so the caller falls
+        sendVoice). Returns True on success; on ANY failure returns a falsey result so the caller falls
         back to durable text. Never raises — voice must not break delivery."""
         key = self.cfg.elevenlabs_api_key
         if not key:
@@ -1736,13 +1747,17 @@ class AttachBridge:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             log.warning("voice reply skipped: ffmpeg not on PATH")
-            return False
+            return _VoiceReplyFailure("ffmpeg not found on PATH")
         try:
             spoken = tts.sanitize_for_speech(text)            # rough safety net only
             # Long narrations go in sentence-sized pieces (see tts.synthesize_long); short
             # replies are a single piece, so nothing changes for them.
             segments = tts.synthesize_long(spoken, api_key=key, voice_id=self.cfg.tts_voice_id,
                                            model_id=self.cfg.tts_model_id)
+        except tts.TTSProviderError as e:
+            # Only the provider adapter's fixed diagnostics are safe for chat/logs.
+            log.warning("voice reply TTS failed: %s %s", e, message_metadata(text, kind="voice"))
+            return _VoiceReplyFailure(str(e))
         except Exception as e:
             log.warning("voice reply TTS failed: error=%s %s", type(e).__name__,
                         message_metadata(text, kind="voice"))
@@ -2629,6 +2644,7 @@ class AttachBridge:
                 return None
             return stt.transcribe(audio, api_key=self.cfg.elevenlabs_api_key,
                                   language=getattr(self.cfg, "elevenlabs_language", "") or None,
+                                  model_id=self.cfg.stt_model_id,
                                   filename=Path(fp).name or "voice.ogg")
         except stt.EmptyTranscript:
             # Silent or accidentally sent note: the user's side, not a bridge fault.

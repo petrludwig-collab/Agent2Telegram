@@ -241,6 +241,7 @@ class Bridge:
             file_path = self.tg.get_file_path(file_id)
             audio = self.tg.download(file_path)
             return stt.transcribe(audio, api_key=self._stt_key, language=self._stt_lang,
+                                  model_id=self.cfg.stt_model_id,
                                   filename=Path(file_path).name or "voice.ogg")
         except Exception as e:
             log.error("voice transcription failed: %s", e)
