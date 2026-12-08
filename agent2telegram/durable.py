@@ -560,14 +560,23 @@ class DurableInbox(_DurableStore):
         with self._thread_lock:
             return self._pending_records()
 
-    def done(self, record_id: str) -> None:
+    def consume_once(self, record_id: str) -> bool:
+        """Remove a pending record durably before an irreversible delivery attempt.
+
+        A crash after consumption can lose the attempt, but cannot replay it.
+        Return False for a record which is no longer pending.
+        """
         with self._thread_lock:
             path = self._pending_path(record_id)
             try:
                 path.unlink()
             except FileNotFoundError:
-                return
+                return False
             _fsync_directory(self.pending_directory)
+            return True
+
+    def done(self, record_id: str) -> None:
+        self.consume_once(record_id)
 
     def fail(self, record_id: str, reason: str) -> int:
         with self._thread_lock:

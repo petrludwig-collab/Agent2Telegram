@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Claude Code attach mode supports native `/clear` and `/compact [instruction]` from
+  Telegram, without the origin prefix or ordinary conversation tracking.
+
 - Attach mode defaults to `group_interim: false`: group destinations receive the final
   answer and allowed attachments, with narration, tool/status bubbles, background progress,
   typing and queued-message acknowledgments suppressed. Private-chat progress is unchanged;

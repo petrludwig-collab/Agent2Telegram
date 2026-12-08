@@ -88,6 +88,15 @@ def sanitize_for_tmux(text: str) -> str:
     return "".join(out)
 
 
+def is_context_command(text: str) -> bool:
+    """Only allow short, single-line Claude context commands as literal TUI input."""
+    return (
+        text.isprintable()
+        and len(text.encode("utf-8")) <= PASTE_MIN_BYTES
+        and (text == "/clear" or text == "/compact" or text.startswith("/compact "))
+    )
+
+
 def _input_contains_tail(pane: str, text: str) -> bool:
     """Match only the last input prompt, ignoring whitespace and hard wrapping.
 
@@ -309,7 +318,7 @@ class TmuxSession:
     def _pane_ok(self) -> tuple[bool, str]:
         return _agent_alive(self.name, getattr(self, "_expected_agent_commands", ()))
 
-    def _send_keys(self, text: str) -> None:
+    def _send_keys(self, text: str, *, include_origin: bool = True) -> None:
         ok, detail = self._pane_ok()
         if not ok:
             # Fail closed: if the agent has crashed back to a shell, Enter would execute the
@@ -318,7 +327,7 @@ class TmuxSession:
             raise SessionError(f"refusing to inject into tmux session '{self.name}': {detail}")
         text = sanitize_for_tmux(text)
         text = " ".join(text.splitlines())                 # one Enter submits everything
-        if self._origin:
+        if include_origin and self._origin:
             text = f"{self._origin}{text}"
         text = sanitize_for_tmux(text)
         _tmux("send-keys", "-t", self.name, "C-u"); time.sleep(0.05)
@@ -327,7 +336,11 @@ class TmuxSession:
         else:
             _tmux("send-keys", "-t", self.name, "-l", "--", text); time.sleep(0.15)
         _tmux("send-keys", "-t", self.name, "Enter")
-        self._verify_submission(text)
+        if include_origin:
+            self._verify_submission(text)
+        elif not self._wait_for_submission(text, getattr(self, "_enter_verify_timeout", 8.0)):
+            # An ambiguous native command may already have executed. Never resend Enter.
+            raise SessionError("native context command submission could not be verified")
 
     def _wait_for_submission(self, text: str, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
@@ -389,6 +402,14 @@ class TmuxSession:
         if not self.alive:
             raise SessionError(f"agent session '{self.name}' is gone")
         self._send_keys(text)
+
+    def inject_context_command(self, text: str) -> None:
+        """Submit an allow-listed native command, preserving the normal pane safety checks."""
+        if not is_context_command(text):
+            raise SessionError("invalid native context command")
+        if not self.alive:
+            raise SessionError(f"agent session '{self.name}' is gone")
+        self._send_keys(text, include_origin=False)
 
     def send(self, text: str) -> str:
         if not self.alive:

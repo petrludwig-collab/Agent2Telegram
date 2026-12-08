@@ -168,6 +168,122 @@ def _wait_inbound(b):
 
 
 class AttachInboundTests(unittest.TestCase):
+    def test_native_context_commands_bypass_prompt_decorations(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b.cfg.inbound_sender_label = True
+        b._voice_on = True
+        b.cfg.elevenlabs_api_key = "fake-key"
+        b._session.inject_context_command = Mock()
+        for command in ("/clear", "/compact", "/compact keep the open tasks"):
+            b._handle(_message(command))
+            b._session.inject_context_command.assert_called_with(command)
+            self.assertFalse(b._turn_active.is_set())
+        self.assertEqual(b._session.inject_context_command.call_count, 3)
+        self.assertEqual(b._session.injected, [])
+
+    def test_context_commands_are_not_forwarded_for_unsupported_agent(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "codex"
+        b._session.inject_context_command = Mock()
+        b._handle(_message("/clear"))
+        b._handle(_message("/compact"))
+        b._session.inject_context_command.assert_not_called()
+        self.assertEqual(b._session.injected, [])
+        self.assertIn("Claude Code", b.tg.sent[-1][1])
+
+    def test_context_commands_keep_authorization_and_busy_guards(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._session.inject_context_command = Mock()
+        upd = _message("/clear")
+        upd["message"]["from"]["id"] = 999
+        b._handle(upd)
+        b._turn_active.set()
+        b._handle(_message("/compact"))
+        b._session.inject_context_command.assert_not_called()
+        self.assertEqual(b._session.injected, [])
+        self.assertTrue(b._turn_active.is_set())
+
+    def test_invalid_context_command_is_not_injected(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._session.inject_context_command = Mock()
+        for command in ("/clear extra", "/compact line\nother", "/clear\n",
+                        "\t/clear", "/compact\t", "/compact instruction\r\n",
+                        "/compact " + "x" * 800):
+            b._handle(_message(command))
+        b._session.inject_context_command.assert_not_called()
+        self.assertEqual(b._session.injected, [])
+
+    def test_edited_context_command_does_not_execute(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._session.inject_context_command = Mock()
+        upd = _message("/clear")
+        upd["edited_message"] = upd.pop("message")
+        b._handle(upd)
+        b._session.inject_context_command.assert_not_called()
+        self.assertEqual(b._session.injected, [])
+
+    def test_context_command_does_not_switch_conversation_owner(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b.cfg.reply_to_origin_chat = True
+        b._session.inject_context_command = Mock()
+        b._wait_for_turn_before_chat_switch = Mock()
+        b._owner_chat = 123
+        b._turn_active.set()
+        b._handle(_message("/clear"))
+        b._wait_for_turn_before_chat_switch.assert_not_called()
+        b._session.inject_context_command.assert_not_called()
+        self.assertEqual(b._owner_chat, 123)
+
+    def test_context_command_failure_is_not_retried_or_reported_as_success(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._session.inject_context_command = Mock(side_effect=RuntimeError("test"))
+        b._handle(_message("/clear"))
+        b._session.inject_context_command.assert_called_once_with("/clear")
+        self.assertFalse(b._turn_active.is_set())
+        self.assertIn("could not", b.tg.sent[-1][1].lower())
+
+    def test_context_command_bot_suffix_and_exact_allowlist(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._bot_username = "my_bot"
+        b._session.inject_context_command = Mock()
+        for command in ("/clear@other_bot", "//clear", "/clear@"):
+            b._handle(_message(command))
+        b._session.inject_context_command.assert_not_called()
+        b._handle(_message("/compact@my_bot retain tasks"))
+        b._session.inject_context_command.assert_called_once_with("/compact retain tasks")
+        self.assertEqual(b._session.injected, [])
+
+    def test_context_command_ack_failure_does_not_request_inbox_retry(self):
+        from unittest.mock import Mock
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._session.inject_context_command = Mock()
+        b.tg.send_message = Mock(side_effect=RuntimeError("Telegram unavailable"))
+        self.assertTrue(b._handle(_message("/clear")))
+        b._session.inject_context_command.assert_called_once_with("/clear")
+        self.assertFalse(b._turn_active.is_set())
+
+    def test_other_slash_commands_keep_normal_prompt_path(self):
+        b = _bridge()
+        b.cfg.agent = "claude-code"
+        b._handle(_message("/some-other-command"))
+        self.assertEqual(b._session.injected, ["/some-other-command"])
+
     def test_message_during_active_turn_injects_immediately(self):
         b = _bridge()
         b._turn_active.set()
