@@ -154,8 +154,8 @@ class ClaudeCodeReader:
         so it carries no origin prefix. Newer versions mark it with ``origin.kind``; older ones
         only with the ``<task-notification>`` tag at the start of the text."""
         origin = rec.get("origin")
-        if isinstance(origin, dict) and origin.get("kind") == "task-notification":
-            return True
+        if isinstance(origin, dict) and origin.get("kind"):
+            return origin.get("kind") == "task-notification"   # explicit marking wins, e.g. "human"
         return text.lstrip().startswith("<task-notification>")
 
     def user_text(self, rec: dict) -> str | None:

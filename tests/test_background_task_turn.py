@@ -36,6 +36,11 @@ class ReaderTests(unittest.TestCase):
         evs = list(ClaudeCodeReader().parse(HUMAN))
         self.assertEqual([(e.kind, e.background) for e in evs], [("user", False)])
 
+    def test_explicit_human_origin_wins_over_the_tag(self):
+        rec = {"type": "user", "origin": {"kind": "human"},
+               "message": {"content": "<task-notification> pasted from a log"}}
+        self.assertFalse(next(ClaudeCodeReader().parse(rec)).background)
+
     def test_tag_later_in_a_prompt_does_not_count(self):
         rec = {"type": "user", "message": {"content": "what does <task-notification> mean?"}}
         self.assertFalse(next(ClaudeCodeReader().parse(rec)).background)
@@ -92,6 +97,40 @@ class TurnOriginTests(unittest.TestCase):
         b2._turn_active.set()                      # a terminal turn is running
         b2._handle_event(self._notification())
         self.assertFalse(b2._turn_from_tg)
+
+    def _notification_for(self, tool_id):
+        return Ev("user", background=True,
+                  text=f"<task-notification>\n<tool-use-id>{tool_id}</tool-use-id>\n</task-notification>")
+
+    def test_task_started_in_terminal_stays_local_after_a_later_telegram_prompt(self):
+        b = self._bridge()
+        b._owner_chat = None                       # only the bookkeeping matters here
+        b._handle_event(Ev("user", text="run the build in the background"))
+        b._handle_event(Ev("tool", text="Bash", key="toolu_TERM"))
+        self._finish_turn(b)
+        b._handle_event(Ev("user", text="[TG] unrelated question"))
+        self._finish_turn(b)
+        b._handle_event(self._notification_for("toolu_TERM"))
+        self.assertFalse(b._turn_from_tg, "a terminal task's result went to Telegram")
+
+    def test_task_started_from_telegram_is_forwarded_after_a_later_terminal_prompt(self):
+        b = self._bridge()
+        b._owner_chat = None
+        b._handle_event(Ev("user", text="[TG] research this"))
+        b._handle_event(Ev("tool", text="Agent", key="toolu_TG"))
+        self._finish_turn(b)
+        b._handle_event(Ev("user", text="something typed locally"))
+        self._finish_turn(b)
+        b._handle_event(self._notification_for("toolu_TG"))
+        self.assertTrue(b._turn_from_tg, "the Telegram user's result was kept local")
+
+    def test_unknown_tool_id_falls_back_to_last_prompt(self):
+        b = self._bridge()
+        b._owner_chat = None
+        b._handle_event(Ev("user", text="[TG] hi"))
+        self._finish_turn(b)
+        b._handle_event(self._notification_for("toolu_from_before_restart"))
+        self.assertTrue(b._turn_from_tg)
 
     def test_default_without_any_prompt_is_local(self):
         b = object.__new__(__import__("agent2telegram.attach", fromlist=["AttachBridge"]).AttachBridge)

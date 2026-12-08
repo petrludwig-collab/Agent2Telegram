@@ -48,6 +48,10 @@ from .telegram import TelegramClient, TelegramError, is_network_error, split_mes
 
 log = logging.getLogger("agent2telegram.attach")
 
+# A finished background task names the tool call that launched it (Claude Code).
+_TASK_TOOL_ID = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>")
+_TOOL_ORIGIN_MAX = 2000              # tool call id → came from Telegram? (oldest dropped first)
+
 
 class InboundDeferred(Exception):
     """Delivery has not started; retry without consuming the failure budget.
@@ -327,6 +331,7 @@ class AttachBridge:
         self._turn_active = threading.Event()
         self._turn_from_tg = False           # is the current transcript turn Telegram-originated?
         self._last_prompt_from_tg = False    # did the last real prompt (not a task notification) come from Telegram?
+        self._tool_origin: dict[str, bool] = {}  # tool call id → was its turn from Telegram? (see #11)
         self._last_activity = 0.0            # monotonic ts of last transcript activity (for typing)
         self._status = {"mid": None, "shown": ""}   # live one-line tool-call status bubble
         self._last_typing = 0.0                      # monotonic ts of last "typing…" chat action
@@ -2525,9 +2530,18 @@ class AttachBridge:
                 self._last_prompt_from_tg = True
             elif getattr(ev, "background", False):
                 if not self._turn_active.is_set():
-                    self._turn_from_tg = getattr(self, "_last_prompt_from_tg", False)
-                    log.info("background task finished; last prompt came from %s → %s",
-                             "Telegram" if self._turn_from_tg else "the terminal",
+                    # Prefer the turn that STARTED the task: the notification names the tool call
+                    # that launched it, and a different prompt may have come in since then.
+                    # Fall back to the last real prompt when the call is unknown (bridge
+                    # restarted, older transcript format).
+                    m = _TASK_TOOL_ID.search(ev.text)
+                    known = getattr(self, "_tool_origin", {})
+                    if m and m.group(1) in known:
+                        self._turn_from_tg, source = known[m.group(1)], "the turn that started it"
+                    else:
+                        self._turn_from_tg = getattr(self, "_last_prompt_from_tg", False)
+                        source = "the last prompt"
+                    log.info("background task finished; origin taken from %s → %s", source,
                              "forwarded" if self._turn_from_tg else "kept local")
             elif not self._turn_active.is_set():
                 self._turn_from_tg = False
@@ -2540,6 +2554,13 @@ class AttachBridge:
         if ev.kind == "turn_end":
             self._pending_turn_end = True       # outbound loop finishes the turn after this drain
             return
+        if ev.kind in ("tool", "files") and ev.key:
+            # Remember where each tool call came from, so a background task it launches can be
+            # routed back to the same place when its <task-notification> arrives later.
+            origins = self.__dict__.setdefault("_tool_origin", {})
+            origins[ev.key] = self._turn_from_tg
+            while len(origins) > _TOOL_ORIGIN_MAX:
+                origins.pop(next(iter(origins)))
         if self._owner_chat is None:
             return
         if ev.kind in ("tool", "files", "text"):
