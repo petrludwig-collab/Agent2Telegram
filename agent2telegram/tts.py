@@ -22,6 +22,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from http import HTTPStatus
 
 log = logging.getLogger("agent2telegram.tts")
 
@@ -39,6 +40,10 @@ _EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002190-\
 
 class TTSError(Exception):
     pass
+
+
+class TTSProviderError(TTSError):
+    """Contains only fixed, safe diagnostics constructed by this module."""
 
 
 def sanitize_for_speech(text: str) -> str:
@@ -62,10 +67,40 @@ def sanitize_for_speech(text: str) -> str:
 
 
 def _describe_error(err: BaseException) -> str:
-    if isinstance(err, urllib.error.HTTPError):
-        reason = getattr(err, "reason", None) or getattr(err, "msg", "") or ""
-        return f"HTTP {err.code}: {reason}".strip()
-    return str(err) or err.__class__.__name__
+    """Translate provider errors into bounded, fixed messages, never echo request data."""
+    if not isinstance(err, urllib.error.HTTPError):
+        return type(err).__name__
+    try:
+        code = err.code
+        try:
+            reason = HTTPStatus(code).phrase
+        except ValueError:
+            reason = "Request failed"
+        prefix = f"HTTP {code}: {reason}"
+        if code == 402:
+            # The provider may echo credentials or reply text. Recognize the known
+            # voice restriction, but never include any raw body or reason in diagnostics.
+            try:
+                payload = json.loads(err.read(4096))
+                detail = payload.get("detail") if isinstance(payload, dict) else None
+                message = detail.get("message") if isinstance(detail, dict) else detail
+            except Exception:
+                message = None
+            if isinstance(message, str) and "free users cannot use library voices via the api" in message.casefold():
+                return prefix + " — Free-plan API access excludes Voice Library voices; choose an available voice ID."
+            return prefix + " — Check available credits, voice access and plan restrictions."
+        if code in (401, 403):
+            return prefix + " — Check the API key and Text to Speech permission."
+        if code == 429:
+            return prefix + " — Check rate or concurrency limits."
+        return prefix
+    finally:
+        # HTTPError owns a response stream even when no body was needed.
+        # Close it explicitly so cleanup warnings cannot expose the raw reason.
+        try:
+            err.close()
+        except Exception:
+            pass
 
 
 
@@ -110,12 +145,12 @@ def synthesize(text: str, *, api_key: str, voice_id: str, model_id: str = DEFAUL
         except urllib.error.HTTPError as e:
             retryable = 500 <= e.code <= 599
             if not retryable or attempt == attempts - 1:
-                raise TTSError(f"ElevenLabs TTS failed: {_describe_error(e)}") from e
+                raise TTSProviderError(f"ElevenLabs TTS failed: {_describe_error(e)}") from None
             detail = _describe_error(e)
         except (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout) as e:
             if attempt == attempts - 1:
-                raise TTSError(f"ElevenLabs TTS failed after {attempt + 1} attempts: "
-                               f"{_describe_error(e)}") from e
+                raise TTSProviderError(f"ElevenLabs TTS failed after {attempt + 1} attempts: "
+                                       f"{_describe_error(e)}") from None
             detail = _describe_error(e)
         log.warning("ElevenLabs TTS transient failure (%d/%d): %s", attempt + 1, attempts, detail)
         sleeper(retry_backoffs[attempt])
