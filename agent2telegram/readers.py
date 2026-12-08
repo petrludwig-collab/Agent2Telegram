@@ -40,6 +40,7 @@ class Ev:
     final: bool = False      # for 'text': hint that this is the final answer
     files: tuple = ()        # for 'files': paths the agent wants delivered to the user
     interim: bool = False    # explicit narration; must never be promoted to a group final answer
+    background: bool = False  # for 'user': written by the harness when background work finished
 
 
 def _short(s: str, n: int = 58) -> str:
@@ -146,6 +147,17 @@ class ClaudeCodeReader:
         a context compaction)."""
         return any(rec.get(k) for k in ("isCompactSummary", "isVisibleInTranscriptOnly", "isMeta"))
 
+    @staticmethod
+    def _is_task_notification(rec: dict, text: str) -> bool:
+        """A ``user`` record Claude Code writes when background work (a subagent, a background
+        shell command) has finished. It starts a NEW turn on its own, with no person behind it,
+        so it carries no origin prefix. Newer versions mark it with ``origin.kind``; older ones
+        only with the ``<task-notification>`` tag at the start of the text."""
+        origin = rec.get("origin")
+        if isinstance(origin, dict) and origin.get("kind"):
+            return origin.get("kind") == "task-notification"   # explicit marking wins, e.g. "human"
+        return text.lstrip().startswith("<task-notification>")
+
     def user_text(self, rec: dict) -> str | None:
         if rec.get("type") != "user" or self._is_tool_result(rec) or self._is_harness_record(rec):
             return None
@@ -158,7 +170,7 @@ class ClaudeCodeReader:
                 return                      # a tool result / harness note is not something the person typed
             t = _text_of(rec.get("message", {}).get("content"))
             if t.strip():
-                yield Ev("user", text=t)
+                yield Ev("user", text=t, background=self._is_task_notification(rec, t))
             return
         if typ != "assistant":
             return
