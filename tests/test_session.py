@@ -72,6 +72,48 @@ class TmuxSessionSendKeysTests(unittest.TestCase):
         self.assertEqual(literal, ["first line second line third\tline"])
         self.assertEqual(len(submits), 1)
 
+    def test_context_command_uses_literal_tmux_without_origin_prefix(self):
+        with patch.object(session, "_tmux") as tmux, \
+             patch.object(session.time, "sleep"), \
+             patch.object(TmuxSession, "_exists", return_value=True), \
+             patch.object(TmuxSession, "_pane_ok", return_value=(True, "")):
+            tmux.return_value = self._cp(())
+            s = self._bare(("claude",))
+            s._origin = "[TG] "
+            s.inject_context_command("/compact keep the open tasks")
+        tmux.assert_any_call("send-keys", "-t", s.name, "-l", "--",
+                             "/compact keep the open tasks")
+        tmux.assert_any_call("send-keys", "-t", s.name, "Enter")
+        self.assertEqual(s._origin, "[TG] ")
+
+    def test_context_command_uncertain_submission_never_resends_enter(self):
+        s = self._bare(("claude",))
+        with patch.object(session, "_tmux") as tmux, \
+             patch.object(session.time, "sleep"), \
+             patch.object(TmuxSession, "_exists", return_value=True), \
+             patch.object(TmuxSession, "_pane_ok", return_value=(True, "")), \
+             patch.object(TmuxSession, "_wait_for_submission", return_value=False):
+            tmux.return_value = self._cp(())
+            with self.assertRaises(SessionError):
+                s.inject_context_command("/clear")
+            enters = [c for c in tmux.call_args_list
+                      if c.args == ("send-keys", "-t", s.name, "Enter")]
+            self.assertEqual(len(enters), 1)
+
+    def test_context_command_rejects_non_allowlisted_and_unsafe_panes(self):
+        s = self._bare(("claude",))
+        with patch.object(session, "_tmux") as tmux, \
+             patch.object(TmuxSession, "_exists", return_value=True), \
+             patch.object(TmuxSession, "_pane_ok", return_value=(True, "")) as pane:
+            for command in ("/exit", "/clear extra", "/compact\n/exit"):
+                with self.assertRaises(SessionError):
+                    s.inject_context_command(command)
+            pane.assert_not_called()
+            pane.return_value = (False, "shell")
+            with self.assertRaises(SessionError):
+                s.inject_context_command("/clear")
+        tmux.assert_not_called()
+
     def test_allowed_agent_pane_allows_injection(self):
         calls = []
 

@@ -43,7 +43,7 @@ from .durable import DurableInbox, DurableOutbox
 from .inbound import sender_label
 from .notices import busy_text, restart_notice
 from .redaction import message_metadata, update_metadata
-from .session import SessionError, TmuxSession
+from .session import SessionError, TmuxSession, is_context_command
 from .telegram import TelegramClient, TelegramError, is_network_error, split_message
 
 log = logging.getLogger("agent2telegram.attach")
@@ -137,6 +137,22 @@ BOT_COMMANDS = [
     {"command": "voice", "description": "Toggle spoken (voice-note) replies"},
     {"command": "id", "description": "Show your Telegram id"},
 ]
+
+CONTEXT_COMMANDS = [
+    {"command": "clear", "description": "Start a fresh Claude Code conversation"},
+    {"command": "compact", "description": "Compact the Claude Code context"},
+]
+
+def _context_command_text(msg: dict) -> str | None:
+    """Identify native-command candidates without discarding original whitespace."""
+    text = msg.get("text")
+    if not isinstance(text, str) or any(msg.get(k) for k in ("voice", "audio", "photo", "document")):
+        return None
+    parts = text.split(maxsplit=1)
+    if parts and parts[0].startswith("/") and parts[0].lstrip("/").split("@")[0].lower() in ("clear", "compact"):
+        return text
+    return None
+
 
 #: Injected ahead of the user's message while voice mode is ON, so the AGENT writes a reply meant
 #: to be HEARD rather than read. This marker — not a regex — is the heart of voice mode: the model
@@ -616,7 +632,9 @@ class AttachBridge:
         me = self.tg.get_me()
         log.info("Attach bridge live as @%s → tmux '%s', owner=%s",
                  me.get("username"), self.cfg.tmux_session, self._owner_chat)
-        self.tg.set_my_commands(BOT_COMMANDS)    # enable the "/" command menu in Telegram
+        self._bot_username = me.get("username", "")
+        commands = BOT_COMMANDS + (CONTEXT_COMMANDS if self.cfg.agent == "claude-code" else [])
+        self.tg.set_my_commands(commands)    # enable the "/" command menu in Telegram
         if not self._session.alive:
             raise RuntimeError(f"tmux session '{self.cfg.tmux_session}' not found")
         # Start tailing at EOF. If we've run before (the ledger has entries), rewind to the start
@@ -1196,6 +1214,16 @@ class AttachBridge:
                 delay = 1.0
                 while not self._stop.is_set():
                     try:
+                        # Context changes are at-most-once, not retryable prompts.
+                        msg = upd.get("message") or upd.get("edited_message") or {}
+                        if record_id and _context_command_text(msg) is not None:
+                            inbox = getattr(self, "_inbox", None)
+                            if inbox is None:
+                                raise RuntimeError("context command requires durable inbox")
+                            if not inbox.consume_once(record_id):
+                                self._inbound_done(record_id)
+                                settled = True
+                                break
                         delivered = self._handle(upd)
                     except InboundDeferred:
                         # Keep FIFO ownership and the original durable record. A busy
@@ -1391,6 +1419,15 @@ class AttachBridge:
         from .mentions import accepts_message
         if not accepts_message(self.cfg, msg):
             return True
+
+        # Native context commands never change the destination of an ordinary turn.
+        # Edits are not fresh authorization to execute a context-changing operation.
+        context_text = _context_command_text(msg)
+        if context_text is not None:
+            if not upd.get("message"):
+                return True
+            return self._handle_command(context_text, chat_id, msg.get("message_id"))
+
         if self.cfg.reply_to_origin_chat:
             # Replies follow the chat the last AUTHORIZED message came from (DM or group). The
             # session has ONE conversation, so a message from another chat must not switch the
@@ -1686,7 +1723,43 @@ class AttachBridge:
                 "progress, what tools it runs, and the reply. You can also send *photos* and "
                 "*files*, and react with ❤️ as quick feedback.\n\n"
                 f"🎤 Voice transcription: {voice}.\n\n"
-                "Commands: /help · /status · /id · /setkey · /voice")
+                "Commands: /help · /status · /id · /setkey · /voice" +
+                (" · /clear · /compact" if self.cfg.agent == "claude-code" else ""))
+            return True
+        if cmd in ("clear", "compact"):
+            # Never send commands addressed to another bot, even in a shared group.
+            head, separator, addressed = parts[0].partition("@")
+            username = (getattr(self, "_bot_username", "") or
+                        getattr(self.cfg, "bot_username", "") or "").lstrip("@")
+            if head.lower() != "/" + cmd or (separator and (
+                    not addressed or addressed.lower() != username.lower())):
+                return True
+            if self.cfg.agent != "claude-code":
+                self.tg.send_message(chat_id, "Context commands are supported only in Claude Code attach mode.")
+                return True
+            # Reconstruct the native command without the Telegram bot suffix. Reject
+            # control characters and multiline commands rather than normalizing them.
+            native = "/" + cmd + (" " + arg if arg else "")
+            if not text.isprintable() or not is_context_command(native):
+                self.tg.send_message(chat_id, "Use /clear or /compact [instruction] on one line (max 600 UTF-8 bytes).")
+                return True
+            if self._turn_active.is_set():
+                self.tg.send_message(chat_id, "The agent is busy. Wait for the current turn to finish, then try again.")
+                return True
+            # Native commands may produce no normal transcript reply or Stop hook.
+            # Do not begin a Telegram turn or retry a potentially submitted /clear.
+            try:
+                self._session.inject_context_command(native)
+            except Exception as error:
+                log.warning("context command submission failed: %s", type(error).__name__)
+                notice = "Could not confirm command delivery. Check the agent before retrying."
+            else:
+                notice = f"Sent /{cmd} to Claude Code (execution not verified)."
+            # A failed Telegram ACK must not replay a possibly executed context command.
+            try:
+                self.tg.send_message(chat_id, notice)
+            except Exception as error:
+                log.warning("context command acknowledgement failed: %s", type(error).__name__)
             return True
         if cmd == "id":
             self.tg.send_message(chat_id, f"Your Telegram id: `{chat_id}`")

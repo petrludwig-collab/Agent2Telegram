@@ -196,6 +196,16 @@ from Telegram.
 | `/setkey <key>` | enable voice transcription with your ElevenLabs key — your message is deleted right after so the key isn't left in the chat |
 | `/voice` | toggle spoken replies — the agent's answer comes back as a voice note (needs an ElevenLabs key) |
 | `/id` | show your user / chat id (handy for the allow‑list) |
+| `/clear` | Claude Code attach mode only: start a fresh conversation |
+| `/compact [instruction]` | Claude Code attach mode only: compact context, optionally with a short instruction |
+
+The two context commands are submitted as native Claude Code slash commands, without the
+Telegram origin prefix. Use them after the current turn finishes; instructions must be on one
+line, at most 600 UTF-8 bytes including the command. The bridge acknowledges submission,
+not completion. Edited messages do not execute context commands. For safety these
+commands are consumed before attempting delivery: after a crash or uncertain submission,
+check the agent before explicitly sending a new command. They are never automatically
+replayed. Codex attach mode does not support these commands.
 
 Anything that isn't one of these (including other `/commands`) is passed through to the agent.
 

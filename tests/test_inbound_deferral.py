@@ -38,6 +38,23 @@ class InboundDeferralTests(unittest.TestCase):
         bridge._submit_inbound_update(update, record)
         return record
 
+    def test_context_command_is_consumed_before_possible_delivery_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            bridge = self.bridge(Path(root))
+            update = {"update_id": 13, "message": {"text": "/clear"}}
+            record = bridge._inbox.reserve(update)
+            bridge._submit_inbound_update(update, record)
+            observations = []
+
+            def handle(upd):
+                observations.append(DurableInbox(Path(root)).pending())
+                raise RuntimeError("uncertain delivery")
+
+            bridge._handle = handle
+            bridge._inbound_worker_loop()
+            self.assertEqual(observations, [[]])
+            self.assertEqual(self.bridge(Path(root))._replay_pending_inbound(), 0)
+
     def test_many_deferrals_preserve_fifo_inflight_and_failure_budget(self):
         with tempfile.TemporaryDirectory() as root:
             bridge = self.bridge(Path(root))
