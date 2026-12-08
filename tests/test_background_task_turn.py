@@ -16,6 +16,7 @@ NOTIFICATION = {
     "origin": {"kind": "task-notification", "producer": "session-task"},
     "userType": "external",
     "message": {"content": "<task-notification>\n<task-id>a7067ceb88cf610b7</task-id>\n"
+                           "<tool-use-id>toolu_01HXTFnSpXck3MQv1zLqV2Ya</tool-use-id>\n"
                            "<status>completed</status>\n</task-notification>"},
 }
 # Older Claude Code versions: no origin field, only the tag.
@@ -123,6 +124,18 @@ class TurnOriginTests(unittest.TestCase):
         self._finish_turn(b)
         b._handle_event(self._notification_for("toolu_TG"))
         self.assertTrue(b._turn_from_tg, "the Telegram user's result was kept local")
+
+    def test_notification_in_the_same_drain_as_the_turn_end(self):
+        b = self._bridge()
+        b._owner_chat = None
+        b._handle_event(Ev("user", text="build in the background"))
+        b._handle_event(Ev("tool", text="Bash", key="toolu_TERM"))
+        self._finish_turn(b)
+        b._handle_event(Ev("user", text="[TG] question"))
+        b._turn_active.set()                       # Telegram turn running
+        b._handle_event(Ev("turn_end"))            # its end is read, applied after the drain
+        b._handle_event(self._notification_for("toolu_TERM"))
+        self.assertFalse(b._turn_from_tg, "the pending turn end hid the task's real origin")
 
     def test_unknown_tool_id_falls_back_to_last_prompt(self):
         b = self._bridge()

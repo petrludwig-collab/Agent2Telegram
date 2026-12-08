@@ -2529,7 +2529,9 @@ class AttachBridge:
                 self._turn_from_tg = True
                 self._last_prompt_from_tg = True
             elif getattr(ev, "background", False):
-                if not self._turn_active.is_set():
+                # A turn end read in the same drain is applied only after the drain, so the
+                # previous turn can still look active here; the notification starts a new one.
+                if not self._turn_active.is_set() or getattr(self, "_pending_turn_end", False):
                     # Prefer the turn that STARTED the task: the notification names the tool call
                     # that launched it, and a different prompt may have come in since then.
                     # Fall back to the last real prompt when the call is unknown (bridge
