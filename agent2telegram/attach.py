@@ -376,9 +376,16 @@ class AttachBridge:
         """Working directory of the driven tmux session — used to pick the matching Codex
         rollout even when other `codex` processes (e.g. cron jobs) write newer rollouts."""
         try:
+            # Claude auto-resolution must not mistake a similarly named session
+            # for the missing target during a restart. "=" forces an exact name.
+            target = self.cfg.tmux_session
+            if self.cfg.agent == "claude-code":
+                target = f"={target}:"
             out = subprocess.run(
-                ["tmux", "display-message", "-p", "-t", self.cfg.tmux_session, "#{pane_current_path}"],
+                ["tmux", "display-message", "-p", "-t", target, "#{pane_current_path}"],
                 capture_output=True, text=True, timeout=5)
+            if self.cfg.agent == "claude-code" and out.returncode != 0:
+                return None
             return out.stdout.strip() or None
         except (subprocess.SubprocessError, OSError):
             return None
@@ -482,19 +489,22 @@ class AttachBridge:
         return None
 
     def _newest_claude(self) -> Path | None:
-        """Newest Claude Code transcript for the driven session, scoped by cwd so it never picks
-        up another concurrent Claude session (Claude stores transcripts under a per-cwd project
-        dir: ``~/.claude/projects/<cwd-with-slashes-as-dashes>/``)."""
-        base = Path.home() / ".claude" / "projects"
+        """Find the newest Claude transcript in the driven session's cwd.
+
+        If tmux cannot identify the cwd (including during a restart), do not adopt
+        a transcript from another project. Same-cwd sessions still use mtime.
+        """
         cwd = self._session_cwd()
+        if not cwd:
+            return None
+        base = Path.home() / ".claude" / "projects"
         dirs: list[Path] = []
-        if cwd:
-            for c in {cwd, self._norm(cwd)}:
-                d = base / c.replace("/", "-")
-                if d.is_dir():
-                    dirs.append(d)
+        for c in {cwd, self._norm(cwd)}:
+            d = base / c.replace("/", "-")
+            if d.is_dir():
+                dirs.append(d)
         if not dirs:
-            return self._newest_under(base) if not cwd else None
+            return None
         best, best_m = None, -1.0
         for d in dirs:
             p = self._newest_under(d, "*.jsonl")
