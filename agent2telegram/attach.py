@@ -326,6 +326,7 @@ class AttachBridge:
         self._tpos = 0
         self._turn_active = threading.Event()
         self._turn_from_tg = False           # is the current transcript turn Telegram-originated?
+        self._last_prompt_from_tg = False    # did the last real prompt (not a task notification) come from Telegram?
         self._last_activity = 0.0            # monotonic ts of last transcript activity (for typing)
         self._status = {"mid": None, "shown": ""}   # live one-line tool-call status bubble
         self._last_typing = 0.0                      # monotonic ts of last "typing…" chat action
@@ -1555,6 +1556,7 @@ class AttachBridge:
         now = time.monotonic()
         self._turn_active.set()
         self._turn_from_tg = True
+        self._last_prompt_from_tg = True
         self._last_activity = now
         self._turn_started = now
         self._turn_started_wall = time.time()   # records are stamped with wall-clock time
@@ -2512,10 +2514,24 @@ class AttachBridge:
             # as local — and then the answer is never forwarded, the backstop never runs, and
             # nothing at all appears in the log. That happened on 2026-08-23. A new turn resets
             # the flag in _begin_turn; that is the only place it may go back to False.
+            #
+            # A finished background task (subagent, background command) starts a turn by itself
+            # with a <task-notification> record. Nobody typed it, so it says nothing about where
+            # the turn came from: the work belongs to whoever gave the agent its last prompt. When
+            # that was Telegram, the result is the answer the user is waiting for and must be
+            # forwarded (issue #11); when it was the terminal, it stays local as before.
             if ev.text.lstrip().startswith(self._origins):
                 self._turn_from_tg = True
+                self._last_prompt_from_tg = True
+            elif getattr(ev, "background", False):
+                if not self._turn_active.is_set():
+                    self._turn_from_tg = getattr(self, "_last_prompt_from_tg", False)
+                    log.info("background task finished; last prompt came from %s → %s",
+                             "Telegram" if self._turn_from_tg else "the terminal",
+                             "forwarded" if self._turn_from_tg else "kept local")
             elif not self._turn_active.is_set():
                 self._turn_from_tg = False
+                self._last_prompt_from_tg = False
             return
         if ev.kind == "turn_start":
             if not self._turn_active.is_set():
