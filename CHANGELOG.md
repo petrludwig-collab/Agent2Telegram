@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Claude Code automatic transcript discovery waits when the driven tmux session's
+  working directory is unavailable, rather than selecting another project's transcript.
+  The tmux lookup uses an exact session name (issue #7).
+
 - Attach mode defaults to `group_interim: false`: group destinations receive the final
   answer and allowed attachments, with narration, tool/status bubbles, background progress,
   typing and queued-message acknowledgments suppressed. Private-chat progress is unchanged;
